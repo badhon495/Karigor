@@ -1,16 +1,19 @@
 <?php
+
 namespace App\Http\Middleware;
 
+use App\Models\Admin;
 use Closure;
-use Illuminate\Support\Facades\Session;
 
 class AdminMiddleware
 {
     public function handle($request, Closure $next)
     {
-        if (!Session::get('is_admin')) {
-            return redirect('/admin/login')->with('error', 'You must be logged in as admin.');
+        if (! $admin = Admin::current()) {
+            return redirect()->route('admin.login')->with('error', 'Log in to open the admin pages.');
         }
+        // The header shows the admin menu when this is set.
+        $request->attributes->set('admin', $admin);
 
         return $next($request);
     }

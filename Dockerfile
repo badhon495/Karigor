@@ -1,20 +1,17 @@
-FROM richarvey/nginx-php-fpm:latest
+FROM serversideup/php:8.5-fpm-nginx
 
-COPY . .
+# Migrations and Laravel caches run when the container starts. The image waits for the database first.
+ENV APP_ENV=production \
+    APP_DEBUG=false \
+    LOG_CHANNEL=stderr \
+    AUTORUN_ENABLED=true \
+    PHP_OPCACHE_ENABLE=1 \
+    HEALTHCHECK_PATH=/up \
+    NGINX_HTTP_PORT=10000
 
-# Image config
-ENV SKIP_COMPOSER 1
-ENV WEBROOT /var/www/html/public
-ENV PHP_ERRORS_STDERR 1
-ENV RUN_SCRIPTS 1
-ENV REAL_IP_HEADER 1
+COPY --chmod=755 docker/60-karigor.sh /etc/entrypoint.d/60-karigor.sh
+COPY --chown=www-data:www-data . .
 
-# Laravel config
-ENV APP_ENV production
-ENV APP_DEBUG false
-ENV LOG_CHANNEL stderr
+RUN composer install --no-dev --no-interaction --no-progress --optimize-autoloader
 
-# Allow composer to run as root
-ENV COMPOSER_ALLOW_SUPERUSER 1
-
-CMD ["/start.sh"]
+EXPOSE 10000

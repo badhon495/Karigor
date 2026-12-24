@@ -1,62 +1,24 @@
 @extends('layouts.app')
+@section('title', 'Track appointment')
 
 @section('content')
-<div class="container py-4">
-    <h2 class="mb-4">Track Your Appointments</h2>
+<div class="wrap page narrow">
+    <h1>Track your appointment</h1>
+    <p class="lead">Enter the phone number or the car licence number you booked with. Enter both to see all details.</p>
+    @include('account.status')
+    @include('track.form', ['dates' => true])
 
-    <div class="card mb-4">
-        <div class="card-body">
-            <form action="/track" method="POST">
-                @csrf
-                <div class="row align-items-end">
-                    <div class="col-md-9 mb-3">
-                        <label>Enter Your Phone Number</label>
-                        <input type="text" name="phone" class="form-control" required>
-                    </div>
-                    <div class="col-md-3 mb-3">
-                        <button type="submit" class="btn btn-primary w-100">Find Appointments</button>
-                    </div>
-                </div>
-            </form>
-        </div>
-    </div>
-
-    @if (isset($appointments) && $appointments->count() > 0)
-        <div class="card">
-            <div class="card-header bg-success text-white">
-                <h4 class="mb-0">Your Appointments</h4>
-            </div>
-            <div class="card-body">
-                <div class="table-responsive">
-                    <table class="table table-bordered">
-                        <thead>
-                            <tr>
-                                <th>Date</th>
-                                <th>Time Slot</th>
-                                <th>Car License</th>
-                                <th>Car Engine</th>
-                                <th>Assigned Mechanic</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            @foreach($appointments as $appointment)
-                            <tr>
-                                <td>{{ date('d M Y', strtotime($appointment->appointment_date)) }}</td>
-                                <td>{{ $appointment->time_slot ?? 'Not specified' }}</td>
-                                <td>{{ $appointment->car_license }}</td>
-                                <td>{{ $appointment->car_engine }}</td>
-                                <td>{{ $appointment->mechanic->name }}</td>
-                            </tr>
-                            @endforeach
-                        </tbody>
-                    </table>
-                </div>
-            </div>
-        </div>
-    @elseif (isset($appointments))
-        <div class="alert alert-warning">
-            No appointments found with this phone number.
-        </div>
-    @endif
+    @isset($appointments)
+        <section class="results" aria-live="polite">
+            @if ($appointments->isNotEmpty() && $proven)
+                @include('visit.how-to-change', ['jobs' => $appointments])
+                @include('appointment.visits')
+            @elseif ($appointments->isNotEmpty())
+                @include('track.summary')
+            @else
+                <p class="notice">No appointment matches what you entered. Check it{{ request('from') || request('to') ? ', or clear the dates' : '' }}. <a href="{{ url('/book-appointment') }}">Book an appointment</a></p>
+            @endif
+        </section>
+    @endisset
 </div>
 @endsection

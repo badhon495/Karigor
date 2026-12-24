@@ -1,0 +1,11 @@
+.git
+.github
+.env*
+Dockerfile
+docs
+vendor
+tests
+bootstrap/cache/*.php
+database/*.sqlite
+storage/logs/*.log
+storage/framework/views/*.php

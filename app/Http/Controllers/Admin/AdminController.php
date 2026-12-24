@@ -3,79 +3,67 @@
 namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
-use Illuminate\Http\Request;
 use App\Models\Admin;
-use Illuminate\Support\Facades\Log;
-use Illuminate\Support\Facades\Schema;
+use App\Models\AdminLog;
+use App\Support\Rules;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Hash;
+use Illuminate\Validation\Rule;
 
 class AdminController extends Controller
 {
     public function store(Request $request)
     {
-        // Check if admins table exists
-        if (!Schema::hasTable('admins')) {
-            Log::error('Admins table does not exist');
-            return back()->with('error', 'Admin database table is not set up properly. Please run migrations.');
-        }
-        
-        try {
-            $validated = $request->validate([
-                'name' => 'required|string|max:255',
-                'email' => 'required|email|unique:admins,email',
-                'password' => 'required|string|min:6|confirmed',
-            ]);
-            
-            $admin = new Admin();
-            $admin->name = $validated['name'];
-            $admin->email = $validated['email'];
-            $admin->password = $validated['password']; // This will be hashed by the model
-            $admin->save();
-            
-            Log::info('Admin added successfully', ['email' => $validated['email']]);
-            return back()->with('success', 'Admin added successfully');
-        } catch (\Exception $e) {
-            Log::error('Error adding admin', [
-                'error' => $e->getMessage(),
-                'trace' => $e->getTraceAsString()
-            ]);
-            return back()->withErrors(['admin_error' => 'Error adding admin: ' . $e->getMessage()]);
-        }
+        $admin = Admin::create($request->validate([
+            'name' => Rules::NAME,
+            'email' => 'required|unique:admins,email|'.Rules::EMAIL,
+            'password' => Rules::NEW_PASSWORD,
+        ], Rules::MESSAGES));
+
+        AdminLog::record("Added admin {$admin->name} ({$admin->email})");
+
+        return back()->with('success', 'Admin added.');
     }
 
-    public function destroy($id)
+    public function password(Request $request)
     {
-        // Check if admins table exists
-        if (!Schema::hasTable('admins')) {
-            Log::error('Admins table does not exist');
-            return back()->with('error', 'Admin database table is not set up properly.');
+        $data = $request->validate(['current_password' => Rules::PASSWORD, 'password' => Rules::NEW_PASSWORD], Rules::MESSAGES);
+        $admin = Admin::findOrFail($request->session()->get('admin_id'));
+
+        if (! Hash::check($data['current_password'], $admin->password)) {
+            return back()->withErrors(['current_password' => 'That is not your current password.']);
         }
-        
-        try {
-            // Prevent deleting yourself
-            $currentAdminEmail = session('admin_email');
-            $admin = Admin::find($id);
-            
-            if (!$admin) {
-                Log::warning('Attempted to delete non-existent admin', ['id' => $id]);
-                return back()->with('error', 'Admin not found');
-            }
-            
-            if ($admin->email === $currentAdminEmail) {
-                Log::warning('Admin attempted to delete own account', ['email' => $currentAdminEmail]);
-                return back()->with('error', 'You cannot delete your own admin account');
-            }
-            
-            $adminEmail = $admin->email;
-            $admin->delete();
-            
-            Log::info('Admin deleted successfully', ['id' => $id, 'email' => $adminEmail]);
-            return back()->with('success', 'Admin deleted successfully');
-        } catch (\Exception $e) {
-            Log::error('Error deleting admin', [
-                'id' => $id,
-                'error' => $e->getMessage()
-            ]);
-            return back()->with('error', 'Error deleting admin: ' . $e->getMessage());
+
+        $admin->update(['password' => $data['password']]);
+        $request->session()->regenerate();
+        $request->session()->put('admin_hash', $admin->password);
+        AdminLog::record('Changed their own password');
+
+        return redirect('/admin/dashboard?tab=admins')->with('success', 'Password changed. Your other sessions are logged out.');
+    }
+
+    public function header(Request $request)
+    {
+        $data = $request->validate([
+            'first' => ['required', Rule::in(array_keys(Admin::TABS))],
+            'second' => ['required', Rule::in(array_keys(Admin::TABS)), 'different:first'],
+        ], ['second.different' => 'Choose two different pages.', '*' => 'Choose a page from the list.']);
+
+        $request->attributes->get('admin')->update(['header_tabs' => [$data['first'], $data['second']]]);
+
+        return back()->with('success', 'Header links saved.');
+    }
+
+    public function destroy(Request $request, $id)
+    {
+        if ((int) $id === $request->session()->get('admin_id')) {
+            return back()->with('error', 'You cannot delete your own admin account.');
         }
+
+        $admin = Admin::findOrFail($id);
+        $admin->delete();
+        AdminLog::record("Deleted admin {$admin->name} ({$admin->email})");
+
+        return back()->with('success', 'Admin deleted.');
     }
 }

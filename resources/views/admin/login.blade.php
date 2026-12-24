@@ -1,31 +1,18 @@
 @extends('layouts.app')
+@section('title', 'Admin login')
 
 @section('content')
-<div class="container mt-5">
-    <h2 class="text-center mb-4">Admin Login</h2>
-
-    @if(session('error'))
-        <div class="alert alert-danger">{{ session('error') }}</div>
+<div class="wrap page narrow">
+    <h1>Admin login</h1>
+    @if (session('error'))<p class="notice bad" role="alert">{{ session('error') }}</p>@endif
+    @if (config('app.demo'))
+        <p class="notice">Demo login: <strong>{{ Database\Seeders\DatabaseSeeder::ADMIN_EMAIL }}</strong> with password <strong>{{ Database\Seeders\DatabaseSeeder::PASSWORD }}</strong></p>
     @endif
-
-    @if($errors->any())
-        <div class="alert alert-danger">{{ $errors->first() }}</div>
-    @endif
-
     <form method="POST" action="{{ url('/admin/login') }}">
         @csrf
-
-        <div class="mb-3">
-            <label>Email</label>
-            <input name="email" type="email" class="form-control" required>
-        </div>
-
-        <div class="mb-3">
-            <label>Password</label>
-            <input name="password" type="password" class="form-control" required>
-        </div>
-
-        <button class="btn btn-primary">Login</button>
+        <x-field name="email" label="Email" maxlength="191" type="email" autocomplete="username" />
+        <x-field name="password" label="Password" maxlength="255" type="password" autocomplete="current-password" />
+        <button class="button">Log in</button>
     </form>
 </div>
 @endsection

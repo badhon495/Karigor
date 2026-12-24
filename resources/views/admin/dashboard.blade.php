@@ -1,373 +1,155 @@
 @extends('layouts.app')
+@section('title', $tabs[$tab])
 
 @section('content')
-<div class="container mt-5">
-    <div class="d-flex justify-content-between align-items-center mb-4">
-        <h2>Admin Dashboard</h2>
-        <form action="{{ route('admin.logout') }}" method="POST">@csrf
-            <button class="btn btn-danger">Logout</button>
-        </form>
-    </div>
+<div class="wrap page">
+    <h1>{{ $tab === 'day' ? Carbon\Carbon::parse($date)->format('l j F Y') : $tabs[$tab] }}</h1>
 
-    <!-- Tabs for better organization -->
-    <ul class="nav nav-tabs mb-4" id="adminTabs" role="tablist">
-        <li class="nav-item" role="presentation">
-            <button class="nav-link active" id="appointments-tab" data-toggle="tab" data-target="#appointments" type="button" role="tab" aria-controls="appointments" aria-selected="true">Appointments</button>
-        </li>
-        <li class="nav-item" role="presentation">
-            <button class="nav-link" id="issues-tab" data-toggle="tab" data-target="#issues" type="button" role="tab" aria-controls="issues" aria-selected="false">User Issues</button>
-        </li>
-        <li class="nav-item" role="presentation">
-            <button class="nav-link" id="add-mechanic-tab" data-toggle="tab" data-target="#add-mechanic" type="button" role="tab" aria-controls="add-mechanic" aria-selected="false">Add Mechanic</button>
-        </li>
-        <li class="nav-item" role="presentation">
-            <button class="nav-link" id="add-admin-tab" data-toggle="tab" data-target="#add-admin" type="button" role="tab" aria-controls="add-admin" aria-selected="false">Add Admin</button>
-        </li>
-    </ul>
+    <nav class="tabs" aria-label="Admin">
+        @foreach ($tabs as $key => $label)
+            <a href="{{ route('admin.dashboard', $key === 'day' ? [] : ['tab' => $key]) }}" @if ($tab === $key) aria-current="page" @endif>{{ $label }}</a>
+        @endforeach
+    </nav>
 
-    <div class="tab-content" id="adminTabsContent">
-        <!-- Appointments Tab -->
-        <div class="tab-pane fade show active" id="appointments" role="tabpanel" aria-labelledby="appointments-tab">
-            <h4>Appointments</h4>
-            @if(session('success'))
-                <div class="alert alert-success">{{ session('success') }}</div>
-            @endif
-            @if(session('error'))
-                <div class="alert alert-danger">{{ session('error') }}</div>
-            @endif
-            <table class="table table-bordered mb-5">
-                <thead class="table-dark">
-                    <tr>
-                        <th>Client</th>
-                        <th>Phone</th>
-                        <th>Car</th>
-                        <th>Engine</th>
-                        <th>Date</th>
-                        <th>Current Time Slot</th>
-                        <th>Change Time Slot</th>
-                        <th>Mechanic</th>
-                        <th>Actions</th>
-                    </tr>
-                </thead>
+    @if (session('success'))<p class="notice good" role="status">{{ session('success') }}</p>@endif
+    @if (session('error'))<p class="notice bad" role="alert">{{ session('error') }}</p>@endif
+
+    @if (in_array($tab, ['day', 'appointments']) && $errors->any())<p class="notice bad" role="alert">{{ $errors->first() }}</p>@endif
+
+    @if (in_array($tab, ['day', 'days-off', 'blocked', 'log']))
+        @include('admin.tabs.'.$tab)
+    @elseif ($tab === 'appointments')
+        <div class="filters">
+            <nav aria-label="Appointments by date">
+                <a href="{{ route('admin.dashboard', ['tab' => 'appointments']) }}" @if (! $past && $search === '') aria-current="page" @endif>Upcoming</a>
+                <a href="{{ route('admin.dashboard', ['tab' => 'appointments', 'when' => 'past']) }}" @if ($past && $search === '') aria-current="page" @endif>Past</a>
+            </nav>
+            <form role="search">
+                <input type="hidden" name="tab" value="appointments">
+                <label class="sr" for="q">Search by name, phone or licence</label>
+                <input type="search" id="q" name="q" maxlength="100" value="{{ $search }}" placeholder="Name, phone or licence">
+                <button class="button">Search</button>
+            </form>
+        </div>
+        <div class="scroll" tabindex="0" role="region" aria-label="Appointments table">
+            <table>
+                <thead><tr><th>Date</th><th>Time</th><th>Mechanic</th><th>Customer</th><th>Car</th><th>To look at</th><th><span class="sr">Actions</span></th></tr></thead>
                 <tbody>
-                    @foreach($appointments as $a)
-                    <tr>
-                        <form method="POST" action="{{ url('/admin/update-appointment/' . $a->id) }}">
-                            @csrf
-                            @method('PUT')
-                            <td>{{ $a->name }}</td>
-                            <td>{{ $a->phone }}</td>
-                            <td>{{ $a->car_license }}</td>
-                            <td>{{ $a->car_engine }}</td>
-                            <td>
-                                <input type="date" name="appointment_date" class="form-control appointment-date" 
-                                       data-appointment-id="{{ $a->id }}" 
-                                       value="{{ $a->appointment_date }}">
+                    @forelse ($appointments as $a)
+                        <tr>
+                            <td data-label="Date">{{ Carbon\Carbon::parse($a->appointment_date)->format('D j M Y') }}</td>
+                            <td data-label="Time">{{ $a->time_slot ?? 'Not set' }}</td>
+                            <td data-label="Mechanic">{{ $a->mechanic->name }}</td>
+                            <td data-label="Customer"><span>{{ $a->name }}<br><a href="tel:{{ $a->phone }}">{{ $a->phone }}</a></span></td>
+                            <td data-label="Car"><span><a href="{{ url('/admin/car/'.$a->id) }}">{{ $a->car_license }}</a><br><span class="muted">@if ($a->car_model){{ $a->car_model }}<br>@endif{{ $a->car_engine }}</span></span></td>
+                            <td class="problem" data-label="To look at"><span>{{ $a->problem ?? 'Not given' }}@if ($a->status !== 'booked')<br><span class="status {{ $a->status }}">{{ App\Models\Appointment::STATUSES[$a->status] }}</span>@endif</span></td>
+                            <td class="actions">
+                                @include('admin.job-buttons', ['a' => $a])
+                                @include('admin.delete', ['action' => '/admin/delete-appointment/'.$a->id, 'what' => 'appointment for '.$a->name, 'confirm' => "Delete the appointment for {$a->name}?"])
                             </td>
-                            <td>
-                                <span class="badge badge-info p-2">{{ $a->time_slot ?? 'Not set' }}</span>
-                            </td>
-                            <td>
-                                <select name="time_slot" class="form-control time-slot-select" 
-                                        data-appointment-id="{{ $a->id }}"
-                                        data-mechanic-id="{{ $a->mechanic_id }}">
-                                    <option value="{{ $a->time_slot ?? '' }}" selected>{{ $a->time_slot ?? 'Select time' }}</option>
-                                </select>
-                            </td>
-                            <td>
-                                <select name="mechanic_id" class="form-control mechanic-select" 
-                                        data-appointment-id="{{ $a->id }}">
-                                    @foreach($mechanics as $m)
-                                        <option value="{{ $m->id }}" {{ $a->mechanic_id == $m->id ? 'selected' : '' }}>{{ $m->name }}</option>
-                                    @endforeach
-                                </select>
-                            </td>
-                            <td>
-                                <button class="btn btn-sm btn-success">Update</button>
-                                <a href="{{ url('/admin/delete-appointment/' . $a->id) }}" class="btn btn-sm btn-danger" onclick="return confirm('Delete appointment?')">Delete</a>
-                            </td>
-                        </form>
-                    </tr>
-                    @endforeach
+                        </tr>
+                    @empty
+                        <tr><td colspan="7">{{ $search !== '' ? "Nothing matches “{$search}”." : ($past ? 'No past appointments.' : 'No upcoming appointments.') }}</td></tr>
+                    @endforelse
                 </tbody>
             </table>
         </div>
+        @include('admin.pages', ['rows' => $appointments])
 
-        <!-- User Issues Tab -->
-        <div class="tab-pane fade" id="issues" role="tabpanel" aria-labelledby="issues-tab">
-            <h4>User Issues</h4>
-            <table class="table table-bordered">
-                <thead class="table-dark">
-                    <tr>
-                        <th>Name</th>
-                        <th>Phone</th>
-                        <th>Problem Type</th>
-                        <th>Description</th>
-                        <th>Submitted At</th>
-                    </tr>
-                </thead>
+        @include('admin.dialogs')
+    @elseif ($tab === 'issues')
+        <div class="scroll" tabindex="0" role="region" aria-label="Customer issues table">
+            <table>
+                <thead><tr><th>Sent</th><th>Name</th><th>Phone</th><th>About</th><th>What happened</th><th><span class="sr">Actions</span></th></tr></thead>
                 <tbody>
-                    @foreach($issues as $issue)
-                    <tr>
-                        <td>{{ $issue->user_name }}</td>
-                        <td>{{ $issue->phone }}</td>
-                        <td>{{ $issue->problem_type }}</td>
-                        <td>{{ $issue->problem_description }}</td>
-                        <td>{{ $issue->created_at->format('d M Y h:i A') }}</td>
-                    </tr>
-                    @endforeach
+                    @forelse ($issues as $issue)
+                        <tr>
+                            <td data-label="Sent">{{ $issue->created_at->format('j M Y, g:i A') }}</td>
+                            <td data-label="Name">{{ $issue->user_name }}</td>
+                            <td data-label="Phone"><a href="tel:{{ $issue->phone }}">{{ $issue->phone }}</a></td>
+                            <td data-label="About">{{ $issue->problem_type }}</td>
+                            <td data-label="What happened" class="prose">{{ $issue->problem_description }}</td>
+                            <td class="actions">
+                                @if ($issue->resolved_at)Resolved {{ $issue->resolved_at->format('j M') }}@endif
+                                <form method="POST" action="{{ url('/admin/resolve-issue/'.$issue->id) }}">
+                                    @csrf @method('PUT')
+                                    <button class="text-button" name="resolved" value="{{ $issue->resolved_at ? 0 : 1 }}">{{ $issue->resolved_at ? 'Reopen' : 'Mark resolved' }}<span class="sr">, issue from {{ $issue->user_name }}</span></button>
+                                </form>
+                            </td>
+                        </tr>
+                    @empty
+                        <tr><td colspan="6">No customer issues.</td></tr>
+                    @endforelse
                 </tbody>
             </table>
         </div>
-
-        <!-- Add Mechanic Tab -->
-        <div class="tab-pane fade" id="add-mechanic" role="tabpanel" aria-labelledby="add-mechanic-tab">
-            <div class="row">
-                <div class="col-md-6">
-                    <h4>Add New Mechanic</h4>
-                    <form method="POST" action="{{ url('/admin/add-mechanic') }}">
-                        @csrf
-                        <div class="mb-3">
-                            <label>Name</label>
-                            <input type="text" name="name" class="form-control" required>
-                        </div>
-                        <div class="mb-3">
-                            <label>Specialty</label>
-                            <input type="text" name="specialty" class="form-control" required>
-                        </div>
-                        <div class="mb-3">
-                            <label>Experience (years)</label>
-                            <input type="number" name="experience" class="form-control" required>
-                        </div>
-                        <button type="submit" class="btn btn-primary">Add Mechanic</button>
-                    </form>
-                </div>
-                <div class="col-md-6">
-                    <h4>Current Mechanics</h4>
-                    <table class="table table-bordered">
-                        <thead class="table-dark">
+        @include('admin.pages', ['rows' => $issues])
+    @elseif ($tab === 'mechanics')
+        <div class="manage">
+            <div class="scroll">
+                <table>
+                    <thead><tr><th>Name</th><th>Specialty</th><th>Experience</th><th><span class="sr">Actions</span></th></tr></thead>
+                    <tbody>
+                        @forelse ($mechanics as $m)
                             <tr>
-                                <th>Name</th>
-                                <th>Specialty</th>
-                                <th>Experience</th>
-                                <th>Action</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            @foreach($mechanics as $mechanic)
-                            <tr>
-                                <td>{{ $mechanic->name }}</td>
-                                <td>{{ $mechanic->specialty ?? 'N/A' }}</td>
-                                <td>{{ $mechanic->experience ?? 'N/A' }} years</td>
-                                <td>
-                                    <a href="{{ url('/admin/delete-mechanic/' . $mechanic->id) }}" class="btn btn-sm btn-danger" onclick="return confirm('Delete this mechanic?')">Delete</a>
+                                <td data-label="Name">{{ $m->name }}</td>
+                                <td data-label="Specialty">{{ $m->specialty ?? 'Not set' }}</td>
+                                <td data-label="Experience">{{ is_null($m->experience) ? 'Not set' : $m->experience.' '.Str::plural('year', $m->experience) }}</td>
+                                <td class="actions">
+                                    @unless ($m->is_active)Not taking bookings @endunless
+                                    <form method="POST" action="{{ url('/admin/update-mechanic/'.$m->id) }}">
+                                        @csrf @method('PUT')
+                                        <button class="text-button" name="is_active" value="{{ $m->is_active ? 0 : 1 }}">{{ $m->is_active ? 'Stop bookings' : 'Allow bookings' }}<span class="sr"> for {{ $m->name }}</span></button>
+                                    </form>
+                                    <a href="{{ url('/admin/mechanic/'.$m->id) }}">Edit<span class="sr"> {{ $m->name }}</span></a>
+                                    @unless ($m->appointments_exists)
+                                        @include('admin.delete', ['action' => '/admin/delete-mechanic/'.$m->id, 'what' => $m->name, 'confirm' => "Delete {$m->name}?"])
+                                    @endunless
                                 </td>
                             </tr>
-                            @endforeach
-                        </tbody>
-                    </table>
-                </div>
+                        @empty
+                            <tr><td colspan="4">No mechanics yet. Customers cannot book until you add one.</td></tr>
+                        @endforelse
+                    </tbody>
+                </table>
             </div>
+            <form method="POST" action="{{ url('/admin/add-mechanic') }}" enctype="multipart/form-data">
+                @csrf
+                <h2>Add a mechanic</h2>
+                @include('admin.mechanic-fields')
+                <button class="button">Add mechanic</button>
+            </form>
         </div>
-
-        <!-- Add Admin Tab -->
-        <div class="tab-pane fade" id="add-admin" role="tabpanel" aria-labelledby="add-admin-tab">
-            <div class="row">
-                <div class="col-md-6">
-                    <h4>Add New Admin</h4>
-                    <form method="POST" action="{{ url('/admin/add-admin') }}">
-                        @csrf
-                        <div class="mb-3">
-                            <label>Name</label>
-                            <input type="text" name="name" class="form-control" required>
-                        </div>
-                        <div class="mb-3">
-                            <label>Email</label>
-                            <input type="email" name="email" class="form-control" required>
-                        </div>
-                        <div class="mb-3">
-                            <label>Password</label>
-                            <input type="password" name="password" class="form-control" required>
-                        </div>
-                        <div class="mb-3">
-                            <label>Confirm Password</label>
-                            <input type="password" name="password_confirmation" class="form-control" required>
-                        </div>
-                        <button type="submit" class="btn btn-primary">Add Admin</button>
-                    </form>
-                </div>
-                <div class="col-md-6">
-                    <h4>Current Admins</h4>
-                    <table class="table table-bordered">
-                        <thead class="table-dark">
+    @else
+        <div class="manage">
+            <div class="scroll">
+                <table>
+                    <thead><tr><th>Name</th><th>Email</th><th><span class="sr">Actions</span></th></tr></thead>
+                    <tbody>
+                        @foreach ($admins as $admin)
                             <tr>
-                                <th>Name</th>
-                                <th>Email</th>
-                                <th>Action</th>
+                                <td data-label="Name">{{ $admin->name }}</td>
+                                <td data-label="Email">{{ $admin->email }}</td>
+                                <td class="actions">
+                                    @if ($admin->id === session('admin_id'))<a href="{{ url('/admin/profile') }}">Edit your profile</a> @else
+                                        @include('admin.delete', ['action' => '/admin/delete-admin/'.$admin->id, 'what' => $admin->name, 'confirm' => "Delete admin {$admin->name}?"])
+                                    @endif
+                                </td>
                             </tr>
-                        </thead>
-                        <tbody>
-                            @forelse($admins ?? collect() as $admin)
-                                @if($admin && is_object($admin) && isset($admin->id))
-                                <tr>
-                                    <td>{{ $admin->name ?? 'N/A' }}</td>
-                                    <td>{{ $admin->email ?? 'N/A' }}</td>
-                                    <td>
-                                        <a href="{{ url('/admin/delete-admin/' . $admin->id) }}" 
-                                           class="btn btn-sm btn-danger" 
-                                           onclick="return confirm('Delete this admin?')">Delete</a>
-                                    </td>
-                                </tr>
-                                @endif
-                            @empty
-                                <tr>
-                                    <td colspan="3" class="text-center">No admins found</td>
-                                </tr>
-                            @endforelse
-                        </tbody>
-                    </table>
-                </div>
+                        @endforeach
+                    </tbody>
+                </table>
             </div>
+            <form method="POST" action="{{ url('/admin/add-admin') }}">
+                @csrf
+                <h2>Add an admin</h2>
+                <x-field name="name" label="Name" minlength="2" maxlength="60" autocomplete="off" />
+                <x-field name="email" label="Email" maxlength="100" type="email" autocomplete="off" />
+                <x-field name="password" label="Password" minlength="8" maxlength="72" type="password" hint="At least 8 characters" autocomplete="new-password" />
+                <x-field name="password_confirmation" label="Password again" minlength="8" maxlength="72" type="password" autocomplete="new-password" />
+                <button class="button">Add admin</button>
+            </form>
         </div>
-    </div>
+    @endif
 </div>
-
-<script>
-document.addEventListener('DOMContentLoaded', function() {
-    // Available time slots from the AppointmentController
-    const TIME_SLOTS = [
-        '8:00 – 10:00 AM',
-        '10:00 – 12:00 PM',
-        '1:00 – 3:00 PM',
-        '3:00 – 5:00 PM'
-    ];
-
-    // Initialize time slots for all appointments on page load
-    const appointmentRows = document.querySelectorAll('[data-appointment-id]');
-    appointmentRows.forEach(element => {
-        const appointmentId = element.dataset.appointmentId;
-        const date = document.querySelector(`.appointment-date[data-appointment-id="${appointmentId}"]`).value;
-        const mechanicId = document.querySelector(`.mechanic-select[data-appointment-id="${appointmentId}"]`).value;
-        if (date && mechanicId) {
-            updateTimeSlots(appointmentId, mechanicId, date);
-        }
-    });
-
-    // Handle appointment date change
-    const dateInputs = document.querySelectorAll('.appointment-date');
-    dateInputs.forEach(input => {
-        input.addEventListener('change', function() {
-            const appointmentId = this.dataset.appointmentId;
-            const mechanicId = document.querySelector(`.mechanic-select[data-appointment-id="${appointmentId}"]`).value;
-            updateTimeSlots(appointmentId, mechanicId, this.value);
-        });
-    });
-
-    // Handle mechanic change
-    const mechanicSelects = document.querySelectorAll('.mechanic-select');
-    mechanicSelects.forEach(select => {
-        select.addEventListener('change', function() {
-            const appointmentId = this.dataset.appointmentId;
-            const date = document.querySelector(`.appointment-date[data-appointment-id="${appointmentId}"]`).value;
-            updateTimeSlots(appointmentId, this.value, date);
-        });
-    });
-
-    // Function to update available time slots
-    function updateTimeSlots(appointmentId, mechanicId, date) {
-        if (!date || !mechanicId) return;
-
-        const timeSlotSelect = document.querySelector(`.time-slot-select[data-appointment-id="${appointmentId}"]`);
-        
-        // Store the current selected time slot
-        let currentSelectedSlot = timeSlotSelect.value;
-        
-        // Clear all options
-        timeSlotSelect.innerHTML = '<option value="">Loading time slots...</option>';
-        
-        // Get available slots for the mechanic on this date
-        fetch(`/api/available-mechanics?date=${date}`)
-            .then(response => response.json())
-            .then(mechanics => {
-                console.log('Available mechanics data:', mechanics);
-                // Find the selected mechanic
-                const mechanic = mechanics.find(m => m.id == mechanicId);
-                if (mechanic) {
-                    console.log('Selected mechanic:', mechanic);
-                    // Get all available slots
-                    let slots = mechanic.available_slots || [];
-                    
-                    // Add the current slot if it's not in the list (to prevent losing the current assignment)
-                    if (currentSelectedSlot && !slots.includes(currentSelectedSlot)) {
-                        slots.push(currentSelectedSlot);
-                    }
-                    
-                    // If no slots are available (including current), show default time slots
-                    if (slots.length === 0) {
-                        slots = TIME_SLOTS;
-                    }
-                    
-                    // Clear and repopulate the select
-                    timeSlotSelect.innerHTML = '';
-                    
-                    // Add option to select
-                    const placeholderOption = document.createElement('option');
-                    placeholderOption.value = '';
-                    placeholderOption.textContent = '-- Select a time slot --';
-                    timeSlotSelect.appendChild(placeholderOption);
-                    
-                    // Add options for each available slot
-                    slots.forEach(slot => {
-                        const option = document.createElement('option');
-                        option.value = slot;
-                        option.textContent = slot;
-                        if (slot === currentSelectedSlot) {
-                            option.selected = true;
-                        }
-                        timeSlotSelect.appendChild(option);
-                    });
-                } else {
-                    console.error('Mechanic not found:', mechanicId);
-                    // No mechanic found, show all possible time slots
-                    timeSlotSelect.innerHTML = '<option value="">-- Select a time slot --</option>';
-                    TIME_SLOTS.forEach(slot => {
-                        const option = document.createElement('option');
-                        option.value = slot;
-                        option.textContent = slot;
-                        if (slot === currentSelectedSlot) {
-                            option.selected = true;
-                        }
-                        timeSlotSelect.appendChild(option);
-                    });
-                }
-            })
-            .catch(error => {
-                console.error('Error fetching time slots:', error);
-                // Fallback to showing all time slots
-                timeSlotSelect.innerHTML = '<option value="">-- Select a time slot --</option>';
-                
-                // Add all standard time slots
-                TIME_SLOTS.forEach(slot => {
-                    const option = document.createElement('option');
-                    option.value = slot;
-                    option.textContent = slot;
-                    if (slot === currentSelectedSlot) {
-                        option.selected = true;
-                    }
-                    timeSlotSelect.appendChild(option);
-                });
-            });
-    }
-});
-</script>
-
-<style>
-.badge {
-    font-size: 1rem;
-    font-weight: normal;
-    display: block;
-    width: 100%;
-    text-align: center;
-}
-</style>
 @endsection

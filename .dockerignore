@@ -1,8 +1,11 @@
-.env.example
-.gitattributes
-.gitignore
 .git
-README.md
-/node_modules
-# Don't ignore the scripts folder
-#/scripts
+.github
+.env*
+Dockerfile
+docs
+vendor
+tests
+bootstrap/cache/*.php
+database/*.sqlite
+storage/logs/*.log
+storage/framework/views/*.php

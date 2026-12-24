@@ -2,163 +2,175 @@
 
 namespace App\Http\Controllers;
 
-use Illuminate\Http\Request;
-use App\Models\Mechanic;
+use App\Models\Admin;
 use App\Models\Appointment;
-use Illuminate\Support\Facades\DB;
+use App\Models\Block;
+use App\Models\DayOff;
+use App\Models\Mechanic;
+use App\Models\MechanicPhoto;
+use App\Support\Rules;
+use Illuminate\Http\Request;
+use Illuminate\Support\Arr;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\RateLimiter;
+use Illuminate\Validation\Rule;
 
 class AppointmentController extends Controller
 {
-    // Define available time slots as a class constant for consistent reference
-    public const TIME_SLOTS = [
-        '8:00 – 10:00 AM',
-        '10:00 – 12:00 PM',
-        '1:00 – 3:00 PM',
-        '3:00 – 5:00 PM'
-    ];
-
-    public function create()
+    public function landing()
     {
-        // Get mechanics with available slots
-        $today = now()->toDateString();
+        [$date, $mechanics] = Appointment::bookableBoard(null);
 
-        $mechanics = Mechanic::all()->map(function (Mechanic $m) use ($today): Mechanic {
-            $appointments = $this->getMechanicAppointments($m->id, $today);
-            $m->slots_left = max(0, 4 - $appointments->count());
-            $m->available_slots = $this->getAvailableSlotsForMechanic($m->id, $today);
-            return $m;
-        });
-
-        return view('appointment.create', compact('mechanics'));
+        return view('landing', compact('date', 'mechanics'));
     }
 
-    // Helper method to get a mechanic's appointments for a specific date
-    private function getMechanicAppointments($mechanicId, $date)
+    public function create(Request $request)
     {
-        return Appointment::where('mechanic_id', $mechanicId)
-            ->whereDate('appointment_date', $date)
-            ->get();
-    }
+        [$date, $mechanics] = Appointment::bookableBoard($request->old('appointment_date', $request->query('date')));
 
-    // Helper method to get available time slots for a mechanic on a specific date
-    private function getAvailableSlotsForMechanic($mechanicId, $date)
-    {
-        $appointments = $this->getMechanicAppointments($mechanicId, $date);
-        
-        // Get the time slots that are already booked
-        $bookedSlots = $appointments->pluck('time_slot')->toArray();
-        
-        // Return only the slots that are not booked yet
-        return array_values(array_filter(self::TIME_SLOTS, function($slot) use ($bookedSlots) {
-            return !in_array($slot, $bookedSlots);
-        }));
+        // Slot start hour => mechanic id. After a failed booking the form's own choices win over the link.
+        $chosen = $request->session()->hasOldInput() ? $request->old('slots') : $request->query('slots');
+
+        return view('appointment.create', [
+            'date' => $date,
+            'mechanics' => $mechanics,
+            'known' => $request->user()?->knownDetails(),
+            'needs' => $this->needs($request, $mechanics),
+            'chosen' => array_filter(is_array($chosen) ? $chosen : [], is_scalar(...)),
+        ]);
     }
 
     public function availableMechanics(Request $request)
     {
-        $selectedDate = $request->query('date', now()->toDateString());
-    
-        $mechanics = Mechanic::all()->map(function ($m) use ($selectedDate) {
-            $appointments = Appointment::where('mechanic_id', $m->id)
-                ->whereDate('appointment_date', $selectedDate)
-                ->get();
-    
-            $count = $appointments->count();
-            $bookedSlots = $appointments->pluck('time_slot')->toArray();
-            
-            // Get available time slots
-            $availableSlots = array_values(array_filter(self::TIME_SLOTS, function($slot) use ($bookedSlots) {
-                return !in_array($slot, $bookedSlots);
-            }));
-    
-            return [
-                'id' => $m->id,
-                'name' => $m->name,
-                'specialty' => $m->specialty ?? 'General',
-                'experience' => $m->experience ?? 'N/A',
-                'slots_left' => max(0, 4 - $count),
-                'available_slots' => $availableSlots
-            ];
-        });
-    
-        return response()->json($mechanics);
+        $request->validate(['date' => 'nullable|date_format:Y-m-d']);
+
+        return Mechanic::board($request->query('date') ?? today()->toDateString())->map(fn ($m) => [
+            'id' => $m->id,
+            'name' => $m->name,
+            'specialty' => $m->specialty ?? 'General',
+            'experience' => $m->experience ?? 'N/A',
+            'slots_left' => count($m->open_slots),
+            'available_slots' => $m->open_slots,
+            'booked_slots' => $m->booked_slots,
+            'is_off' => $m->is_off,
+        ]);
     }
-    
+
     public function store(Request $request)
     {
-        // Log the entire request for debugging
-        Log::info('Appointment request data:', $request->all());
-        
+        $hours = implode(',', Appointment::TIME_SLOTS);
         $validated = $request->validate([
-            'name' => 'required',
-            'address' => 'required',
-            'phone' => 'required',
-            'car_license' => 'required',
-            'car_engine' => 'required|numeric',
-            'appointment_date' => 'required|date',
-            'mechanic_id' => 'required|exists:mechanics,id',
-            'time_slot' => 'required|string',
-        ]);
+            'name' => Rules::NAME,
+            'address' => Rules::ADDRESS,
+            'phone' => Rules::PHONE,
+            'email' => 'nullable|'.Rules::EMAIL,
+            'appointment_date' => Appointment::dateRules(),
+            // Keyed by start hour, so one booking cannot hold two mechanics at the same time.
+            'slots' => ['required', 'array:'.$hours],
+            'slots.*' => ['required', 'integer', Rule::exists('mechanics', 'id')->where('is_active', true)],
+            'problems' => ['nullable', 'array:'.$hours],
+            'problems.*' => 'nullable|string|max:500',
+        ] + Rules::CAR, [
+            'slots.*.exists' => 'One of those mechanics has stopped taking bookings. Choose another one.',
+            'problems.*.max' => 'Keep this under 500 characters.',
+            'slots.*' => 'Choose at least one time.',
+            'slots.*.*' => 'Choose at least one time.',
+        ] + Appointment::dateMessages() + Rules::MESSAGES);
 
-        $selectedDate = $validated['appointment_date']; 
-        $selectedMechanicId = $validated['mechanic_id'];
-        $selectedTimeSlot = $validated['time_slot'];
-
-        // Log the validated data
-        Log::info('Appointment validated data:', $validated);
-
-        // Check for duplicate booking
-        $existing = Appointment::whereDate('appointment_date', $selectedDate)
-            ->where(function ($q) use ($validated) {
-                $q->where('phone', $validated['phone'])
-                  ->orWhere('name', $validated['name'])
-                  ->orWhere('car_engine', $validated['car_engine']);
-            })->exists();
-
-        if ($existing) {
-            return back()->withErrors(['duplicate' => 'You already have an appointment on this date or with the same car.']);
+        // Staff book for customers who call, so the limits do not apply to them.
+        $staff = Admin::current() !== null;
+        $source = $staff ? null : Block::connection($request);
+        if (! $staff && Block::covers(Appointment::normalizePhone($validated['phone']), $source)) {
+            return back()->withErrors(['limit' => 'This booking cannot be made online. Call the workshop instead.'])->withInput();
         }
 
-        // Check if the mechanic has a booking in the selected time slot
-        $slotTaken = Appointment::where('mechanic_id', $selectedMechanicId)
-            ->whereDate('appointment_date', $selectedDate)
-            ->where('time_slot', $selectedTimeSlot)
-            ->exists();
+        // Counted before saving, so bookings sent at the same moment cannot slip past. Given back below if it fails.
+        $counter = 'bookings-'.$source;
+        if ($source && RateLimiter::hit($counter, 86400) > Appointment::MAX_PER_CONNECTION) {
+            RateLimiter::decrement($counter, 86400);
 
-        if ($slotTaken) {
-            return back()->withErrors(['time_slot' => 'This time slot is no longer available. Please select another one.']);
+            return back()->withErrors(['limit' => 'Too many bookings from this internet connection today. Try again tomorrow, or call the workshop.'])->withInput();
         }
 
-        // Check total bookings for the mechanic on this date
-        $count = Appointment::where('mechanic_id', $selectedMechanicId)
-            ->whereDate('appointment_date', $selectedDate)
-            ->count();
+        $details = Arr::except($validated, ['slots', 'problems']) + ['user_id' => $request->user()?->id, 'source' => $source];
+        $wanted = collect(Appointment::TIME_SLOTS)
+            ->filter(fn ($hour) => isset($validated['slots'][$hour]))
+            ->map(fn ($hour) => [
+                'mechanic_id' => (int) $validated['slots'][$hour],
+                'problem' => $validated['problems'][$hour] ?? null,
+            ]);
 
-        if ($count >= 4) {
-            return back()->withErrors(['mechanic_full' => 'This mechanic is fully booked for that day.']);
-        }
-
-        // Create appointment with explicit time_slot
         try {
-            $appointment = new Appointment();
-            $appointment->name = $validated['name'];
-            $appointment->address = $validated['address'];
-            $appointment->phone = $validated['phone'];
-            $appointment->car_license = $validated['car_license'];
-            $appointment->car_engine = $validated['car_engine'];
-            $appointment->appointment_date = $validated['appointment_date'];
-            $appointment->mechanic_id = $validated['mechanic_id'];
-            $appointment->time_slot = $validated['time_slot'];
-            $appointment->save();
-            
-            Log::info('Appointment created successfully with ID: ' . $appointment->id);
-            
-            // Return to the same page with success message for popup notification
-            return back()->with('success_popup', 'Appointment Created Successfully');
-        } catch (\Exception $e) {
-            Log::error('Error saving appointment: ' . $e->getMessage());
-            return back()->withErrors(['database' => 'Error saving appointment. Please try again.']);
+            $result = Appointment::lockPhone($details['phone'], fn () => Appointment::lockDay($details['appointment_date'], function () use ($details, $wanted, $staff) {
+                // Taken in id order, so two bookings cannot wait on each other.
+                $mechanics = Mechanic::whereKey($wanted->pluck('mechanic_id'))->orderBy('id')->lockForUpdate()->get()->keyBy('id');
+
+                // Every slot must pass before any is saved: a visit is booked whole or not at all.
+                return $this->bookingErrors($details, $wanted, $mechanics, $staff)
+                    ?: $wanted->map(fn ($job, $slot) => Appointment::create($details + $job + ['time_slot' => $slot]))->values();
+            }));
+        } catch (\Throwable $e) {
+            // The outer message repeats the whole query, with the customer's name, phone and address.
+            Log::error('Error saving appointment', ['error' => ($e->getPrevious() ?? $e)->getMessage()]);
+            $result = ['database' => 'Your booking was not saved. Send it again in a moment.'];
         }
+
+        if (is_array($result)) {
+            if ($source) {
+                RateLimiter::decrement($counter, 86400);
+            }
+
+            return back()->withErrors($result)->withInput();
+        }
+
+        Appointment::emailCustomers($result, 'booked');
+
+        return redirect(Appointment::visitUrl($result))->with('booked', true);
+    }
+
+    public function photo(int $id)
+    {
+        $photo = MechanicPhoto::findOrFail($id);
+
+        return response(base64_decode($photo->data), 200, [
+            'Content-Type' => $photo->type,
+            'X-Content-Type-Options' => 'nosniff',
+            // Private, because the response carries this visitor's session cookie.
+            'Cache-Control' => 'private, max-age=31536000, immutable',
+        ]);
+    }
+
+    /** Services the visitor asked for, from the form or a link on the home page. */
+    private function needs(Request $request, Collection $mechanics): array
+    {
+        // After a failed booking the form's own ticks win over the link, also when nothing is ticked any more.
+        $needs = $request->session()->hasOldInput() ? $request->old('need') : $request->query('need');
+
+        return array_values(array_intersect(array_keys(Mechanic::offered($mechanics)), array_filter((array) $needs, is_string(...))));
+    }
+
+    private function bookingErrors(array $details, Collection $wanted, Collection $mechanics, bool $staff): array
+    {
+        $date = $details['appointment_date'];
+
+        $already = Appointment::toCome()->where('phone', Appointment::normalizePhone($details['phone']))->count();
+        if (! $staff && $already + $wanted->count() > Appointment::MAX_PER_PHONE) {
+            return ['limit' => 'One phone number can hold '.Appointment::MAX_PER_PHONE.' upcoming appointments. Call the workshop to book more.'];
+        }
+
+        if (DayOff::closure($date)) {
+            return ['slots' => 'The workshop is closed that day. Choose another date.'];
+        }
+
+        $problems = $wanted->map(fn ($job, $slot) => match (true) {
+            Appointment::slotHasStarted($date, $slot) => $slot.' has already started. Choose a later time.',
+            DayOff::covers($date, $job['mechanic_id']) => $mechanics[$job['mechanic_id']]->name.' is not working that day. Choose another mechanic.',
+            Appointment::conflict($job['mechanic_id'], $date, $slot) !== null => $slot.' with '.$mechanics[$job['mechanic_id']]->name.' was just taken. Choose another mechanic or time.',
+            Appointment::carIsBusy($date, $slot, $details['car_license'], $details['car_engine']) => 'This car already has an appointment at '.$slot.' that day. Choose another time.',
+            default => null,
+        })->filter()->values()->all();
+
+        return $problems ? ['slots' => $problems] : [];
     }
 }
